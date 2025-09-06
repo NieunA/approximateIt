@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>어림하기 게임</title>
+    <style>
+        /* 기본 스타일 및 다크 모드 테마 */
+        :root {
+            --bg-color: #1a1a2e;
+            --primary-color: #16213e;
+            --secondary-color: #0f3460;
+            --accent-color: #e94560;
+            --text-color: #dcdcdc;
+            --font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        }
+
+        body {
+            background-color: var(--bg-color);
+            color: var(--text-color);
+            font-family: var(--font-family);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            margin: 0;
+            text-align: center;
+        }
+
+        .container {
+            width: 90%;
+            max-width: 500px;
+            background-color: var(--primary-color);
+            padding: 2rem;
+            border-radius: 15px;
+            box-shadow: 0 10px 20px rgba(0, 0, 0, 0.2);
+        }
+
+        /* 화면 전환을 위한 스타일 */
+        .screen {
+            display: none;
+        }
+        .screen.active {
+            display: block;
+        }
+
+        /* 컴포넌트 스타일 */
+        h1, h2 {
+            color: var(--accent-color);
+        }
+
+        input[type="text"], input[type="number"] {
+            width: calc(100% - 20px);
+            padding: 10px;
+            margin-bottom: 1rem;
+            border: 2px solid var(--secondary-color);
+            background-color: var(--bg-color);
+            color: var(--text-color);
+            border-radius: 5px;
+            font-size: 1.1rem;
+        }
+
+        button {
+            width: 100%;
+            padding: 12px;
+            background-color: var(--accent-color);
+            color: white;
+            border: none;
+            border-radius: 5px;
+            font-size: 1.2rem;
+            cursor: pointer;
+            transition: background-color 0.3s;
+            margin-top: 0.5rem;
+        }
+        button:hover {
+            background-color: #ff5c77;
+        }
+        button:disabled {
+            background-color: #555;
+            cursor: not-allowed;
+        }
+
+        #lobby-session-id {
+            background-color: var(--secondary-color);
+            padding: 10px;
+            border-radius: 5px;
+            font-size: 1.5rem;
+            font-weight: bold;
+            letter-spacing: 2px;
+            margin: 1rem 0;
+        }
+
+        #player-list, #results-table, #final-scores-table {
+            list-style: none;
+            padding: 0;
+            margin-top: 1.5rem;
+            text-align: left;
+        }
+
+        #results-table th, #results-table td,
+        #final-scores-table th, #final-scores-table td {
+            padding: 8px;
+            border-bottom: 1px solid var(--secondary-color);
+        }
+
+        #game-question {
+            font-size: 2.5rem;
+            margin: 2rem 0;
+            font-weight: bold;
+        }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <div id="home-screen" class="screen active">
+        <h1>어림하기 게임</h1>
+        <input type="text" id="player-name" placeholder="이름을 입력하세요">
+        <button id="create-btn">새 게임 만들기</button>
+        <hr style="margin: 1rem 0; border-color: var(--secondary-color);">
+        <input type="text" id="session-id-input" placeholder="참가 코드 입력">
+        <button id="join-btn">게임 참가하기</button>
+    </div>
+
+    <div id="lobby-screen" class="screen">
+        <h2>대기실</h2>
+        <p>친구들에게 아래 코드를 공유하세요!</p>
+        <div id="lobby-session-id"></div>
+        <h3>참가한 플레이어</h3>
+        <ul id="player-list"></ul>
+        <button id="start-btn">게임 시작</button>
+    </div>
+
+    <div id="game-screen" class="screen">
+        <h2 id="round-title">Round 1</h2>
+        <div id="game-question">√12345</div>
+        <input type="number" id="answer-input" placeholder="여기에 답을 입력...">
+        <button id="submit-btn">제출</button>
+    </div>
+
+    <div id="results-screen" class="screen">
+        <h2>라운드 결과</h2>
+        <p>정답: <strong id="correct-answer" style="color: var(--accent-color);"></strong></p>
+        <table id="results-table" style="width: 100%;"></table>
+    </div>
+
+    <div id="game-over-screen" class="screen">
+        <h2>게임 종료!</h2>
+        <table id="final-scores-table" style="width: 100%;"></table>
+        <button onclick="location.reload()">처음으로 돌아가기</button>
+    </div>
+</div>
+
+<script>
+    // --- WebSocket 및 상태 관리 ---
+    let ws;
+    let playerId;
+    let sessionId;
+
+    const screens = document.querySelectorAll('.screen');
+    const showScreen = (screenId) => {
+        screens.forEach(screen => {
+            screen.classList.toggle('active', screen.id === screenId);
+        });
+    };
+
+    // --- DOM 요소 가져오기 ---
+    const playerNameInput = document.getElementById('player-name');
+    const sessionIdInput = document.getElementById('session-id-input');
+    const createBtn = document.getElementById('create-btn');
+    const joinBtn = document.getElementById('join-btn');
+    const startBtn = document.getElementById('start-btn');
+    const submitBtn = document.getElementById('submit-btn');
+
+    // --- WebSocket 메시지 처리 ---
+    function setupWebSocket() {
+        ws = new WebSocket("ws://127.0.0.1:8000/ws");
+
+        ws.onmessage = (event) => {
+            const data = JSON.parse(event.data);
+            console.log("서버로부터 메시지 수신:", data);
+
+            switch (data.type) {
+                case "session_created":
+                    sessionId = data.session_id;
+                    playerId = data.player_id;
+                    document.getElementById('lobby-session-id').textContent = sessionId;
+                    showScreen('lobby-screen');
+                    break;
+
+                case "session_joined":
+                    playerId = data.player_id;
+                    document.getElementById('lobby-session-id').textContent = data.session_id;
+                    showScreen('lobby-screen');
+                    break;
+
+                case "player_update":
+                    const playerList = document.getElementById('player-list');
+                    playerList.innerHTML = '';
+                    data.players.forEach(p => {
+                        const li = document.createElement('li');
+                        li.textContent = `- ${p.name}`;
+                        playerList.appendChild(li);
+                    });
+                    break;
+
+                case "new_problem":
+                    document.getElementById('round-title').textContent = `Round ${data.round}`;
+                    document.getElementById('game-question').textContent = data.question;
+                    document.getElementById('answer-input').value = '';
+                    document.getElementById('answer-input').focus();
+                    showScreen('game-screen');
+                    break;
+
+                case "round_end":
+                    document.getElementById('correct-answer').textContent = parseFloat(data.correct_answer).toFixed(4);
+                    const resultsTable = document.getElementById('results-table');
+                    resultsTable.innerHTML = `<thead><tr><th>이름</th><th>제출 답안</th><th>이번 점수</th><th>총 점수</th></tr></thead>`;
+                    const tbody = document.createElement('tbody');
+                    data.results.forEach(r => {
+                        const submitted = r.submitted_answer !== null ? parseFloat(r.submitted_answer).toFixed(2) : '미제출';
+                        const row = `<tr><td>${r.name}</td><td>${submitted}</td><td>+${r.score_this_round}</td><td>${r.total_score}</td></tr>`;
+                        tbody.innerHTML += row;
+                    });
+                    resultsTable.appendChild(tbody);
+                    showScreen('results-screen');
+                    break;
+
+                case "game_over":
+                    const finalTable = document.getElementById('final-scores-table');
+                    finalTable.innerHTML = `<thead><tr><th>순위</th><th>이름</th><th>최종 점수</th></tr></thead>`;
+                    const finalTbody = document.createElement('tbody');
+                    data.final_scores.forEach((p, index) => {
+                        const row = `<tr><td>${index + 1}</td><td>${p.name}</td><td>${p.score}</td></tr>`;
+                        finalTbody.innerHTML += row;
+                    });
+                    finalTable.appendChild(finalTbody);
+                    showScreen('game-over-screen');
+                    break;
+
+                case "error":
+                    alert("오류: " + data.message);
+                    break;
+            }
+        };
+
+        ws.onclose = () => {
+            console.log("WebSocket 연결이 끊겼습니다.");
+            alert("서버와의 연결이 끊겼습니다. 페이지를 새로고침하세요.");
+        };
+
+        ws.onerror = (error) => {
+            console.error("WebSocket 오류:", error);
+            alert("연결 오류가 발생했습니다. 서버가 실행 중인지 확인하세요.");
+        };
+    }
+
+    // --- 이벤트 리스너 설정 ---
+    createBtn.onclick = () => {
+        const name = playerNameInput.value.trim();
+        if (!name) {
+            alert("이름을 입력하세요.");
+            return;
+        }
+        setupWebSocket();
+        ws.onopen = () => {
+            ws.send(JSON.stringify({ action: "create_session", name: name }));
+        };
+    };
+
+    joinBtn.onclick = () => {
+        const name = playerNameInput.value.trim();
+        const sid = sessionIdInput.value.trim().toUpperCase();
+        if (!name || !sid) {
+            alert("이름과 참가 코드를 모두 입력하세요.");
+            return;
+        }
+        setupWebSocket();
+        ws.onopen = () => {
+            ws.send(JSON.stringify({ action: "join_session", name: name, session_id: sid }));
+        };
+    };
+
+    startBtn.onclick = () => {
+        ws.send(JSON.stringify({ action: "start_game" }));
+    };
+
+    submitBtn.onclick = () => {
+        const answer = document.getElementById('answer-input').value;
+        if (answer === '') {
+            alert("답을 입력하세요.");
+            return;
+        }
+        ws.send(JSON.stringify({ action: "submit_answer", answer: answer }));
+        submitBtn.disabled = true; // 중복 제출 방지
+        setTimeout(() => { submitBtn.disabled = false; }, 1000);
+    };
+
+    // 엔터 키로 제출 가능하도록 설정
+    document.getElementById('answer-input').addEventListener('keyup', (event) => {
+        if (event.key === 'Enter') {
+            submitBtn.click();
+        }
+    });
+
+</script>
+
+</body>
+</html>
